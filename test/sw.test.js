@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const source = await readFile(new URL('../sw.js', import.meta.url), 'utf8');
 
-function startWorker(scope, { failOn } = {}) {
+function startWorker(scope, { failOn, redirectPage = false } = {}) {
     const handlers = new Map();
     const cachesByName = new Map();
     let claimed = false;
@@ -23,10 +23,17 @@ function startWorker(scope, { failOn } = {}) {
                     }
                     for (const request of requests) {
                         assert.equal(request.cache, 'reload');
-                        items.set(request.url, new Response(request.url));
+                        const response = new Response(request.url, { headers: { 'Content-Type': 'text/html' } });
+                        items.set(request.url, () => {
+                            const cached = response.clone();
+                            if (redirectPage && request.url === scope) {
+                                Object.defineProperty(cached, 'redirected', { value: true });
+                            }
+                            return cached;
+                        });
                     }
                 },
-                match: async request => items.get(typeof request === 'string' ? request : request.url)?.clone(),
+                match: async request => items.get(typeof request === 'string' ? request : request.url)?.(),
             };
         },
     };
@@ -36,7 +43,7 @@ function startWorker(scope, { failOn } = {}) {
         addEventListener: (event, handler) => handlers.set(event, handler),
     };
     vm.runInNewContext(source, {
-        self, caches, Request, URL,
+        self, caches, Request, Response, URL,
         fetch: async () => {
             networkCalls++;
             throw new Error('offline');
@@ -77,13 +84,25 @@ test('GitHub Pages のサブパスで画面と問題をオフライン表示す�
     ]);
     const bodies = await Promise.all(responses.map(response => response.text()));
     assert.deepEqual(bodies, [
-        'index.html', 'index.html', 'app.js', 'engine.js', 'styles.css',
+        '', '', 'app.js', 'engine.js', 'styles.css',
         'data/questions.js', 'data/glossary.js', 'images/penguin.webp',
     ].map(path => scope + path));
     assert.equal(worker.networkCalls, 0);
     assert.equal(worker.request('https://other.example/data/questions.js'), undefined);
     assert.equal(worker.request('../unrelated.html', { mode: 'navigate' }), undefined);
     assert.equal(worker.request('./index.html', { method: 'POST' }), undefined);
+});
+
+test('Safariの画面表示に転送履歴付きのキャッシュをそのまま返さない', async () => {
+    const scope = 'https://example.com/CodeNote/';
+    const worker = startWorker(scope, { redirectPage: true });
+    await worker.runLifecycle('install');
+    const response = await worker.request('./index.html', { mode: 'navigate' });
+    assert.equal(response.redirected, false);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Content-Type'), 'text/html');
+    assert.equal(await response.text(), scope);
+    assert.equal(worker.networkCalls, 0);
 });
 
 test('更新時は同じ配信先の旧キャッシュだけを削除する', async () => {
@@ -96,7 +115,7 @@ test('更新時は同じ配信先の旧キャッシュだけを削除する', as
     await worker.runLifecycle('install');
     await worker.runLifecycle('activate');
     assert.deepEqual(await worker.caches.keys(), [
-        `codenote:${origin}OtherApp/:v0.9.0`, 'external-cache', `codenote:${scope}:v1.0.0`,
+        `codenote:${origin}OtherApp/:v0.9.0`, 'external-cache', `codenote:${scope}:v1.0.0-safari-fix`,
     ]);
     assert.equal(worker.claimed, true);
 });

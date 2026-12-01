@@ -1,9 +1,9 @@
 const scope = self.registration.scope;
 const prefix = `codenote:${scope}:`;
-const cacheName = `${prefix}v1.0.0`;
+const cacheName = `${prefix}v1.0.0-safari-fix`;
 const page = new URL('./index.html', scope);
 const assets = [
-    './', './index.html', './styles.css', './app.js', './engine.js',
+    './', './styles.css', './app.js', './engine.js',
     './data/questions.js', './data/glossary.js', './images/penguin.webp',
     './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png',
     './icons/maskable-512.png', './icons/apple-180.png',
@@ -41,7 +41,17 @@ self.addEventListener('fetch', event => {
 
     event.respondWith((async () => {
         const cache = await caches.open(cacheName);
-        const match = await cache.match(isAppNavigation ? page.href : request);
-        return match || fetch(request);
+        const match = await cache.match(isAppNavigation ? scope : request);
+        if (!match) return fetch(request);
+        if (isAppNavigation && match.redirected) {
+            // Safari は転送履歴つきのキャッシュをページの応答として拒否する。
+            // HTMLの内容だけで通常の応答を作り直す。
+            return new Response(match.body, {
+                status: match.status,
+                statusText: match.statusText,
+                headers: match.headers,
+            });
+        }
+        return match;
     })());
 });
